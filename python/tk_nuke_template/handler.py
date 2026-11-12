@@ -45,9 +45,10 @@ class NukeTemplateHandler:
             # If node is found, initiate template generation
             logger.info("Placeholder node found. Initiating template generation...")
             self.generate_template()
-
-        elif len(nodes) == 0:
-            self.generate_template()
+        # An empty script is NOT handled here any more: new shot scripts are
+        # built by tk-nuke-projectsettings' ShotBootstrap (department template
+        # per Step). Generating here crashed on scripts without Read1 and
+        # pre-empted the projectsettings apply for empty scripts.
 
     def generate_template(self):
         # Script to process nodes
@@ -63,7 +64,8 @@ class NukeTemplateHandler:
         # Delete unnecessary nodes
         for node in all_nodes:
             if node.Class() == "Group":
-                if node["isShotGridWriteNode"]:
+                # any Group without the tag knob used to raise KeyError here
+                if "isShotGridWriteNode" in node.knobs():
                     write_node = nuke.toNode(node.name())
             if node.name() == "ShotGridWriteNodePlaceholder":
                 write_node = nuke.toNode(node.name())
@@ -97,13 +99,24 @@ class NukeTemplateHandler:
         nuke.nodePaste(template_path)
         template = nuke.selectedNodes()
 
-        # Get current location of read node
+        # Get current location of read node (the Hiero exporter writes the
+        # plate as the first Read; don't depend on it being called Read1)
         read_node = nuke.toNode("Read1")
+        if read_node is None:
+            reads = [n for n in nuke.allNodes("Read") if n not in template]
+            read_node = reads[0] if reads else None
+        plate_noop = nuke.toNode("plateNoOp")
+        if read_node is None or plate_noop is None:
+            logger.warning(
+                "SX template: no plate Read or no plateNoOp in %s - pasted "
+                "template left unwired" % template_path
+            )
+            self._hand_off_to_projectsettings()
+            return
         read_node_x = read_node["xpos"].value()
         read_node_y = read_node["ypos"].value()
 
         # Get current location of dot
-        plate_noop = nuke.toNode("plateNoOp")
         xplate_no_op = plate_noop["xpos"].value()
         yplate_no_op = plate_noop["ypos"].value()
 
@@ -125,6 +138,9 @@ class NukeTemplateHandler:
 
         # Reposition write node
         write_no_op = nuke.toNode("writeNoOp")
+        if write_no_op is None:
+            self._hand_off_to_projectsettings()
+            return
         x_write_no_op = write_no_op["xpos"].value()
         y_write_no_op = write_no_op["ypos"].value()
 
@@ -144,6 +160,10 @@ class NukeTemplateHandler:
         for node in nuke.selectedNodes():
             node["selected"].setValue(False)
 
+        self._hand_off_to_projectsettings()
+        logger.info("SX template: converted Hiero placeholder script")
+
+    def _hand_off_to_projectsettings(self):
         # Hand off to tk-nuke-projectsettings (if configured in this
         # environment) now that the template has been pasted in and the
         # script is in its final state. tk-nuke-projectsettings's own
